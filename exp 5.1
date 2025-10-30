@@ -1,0 +1,471 @@
+npm install mongoose express\
+const mongoose = require('mongoose');
+
+const productSchema = new mongoose.Schema({
+  name: {
+    type: String,
+    required: [true, 'Product name is required'],
+    trim: true,
+    maxlength: [100, 'Product name cannot exceed 100 characters']
+  },
+  description: {
+    type: String,
+    required: [true, 'Product description is required'],
+    maxlength: [500, 'Description cannot exceed 500 characters']
+  },
+  price: {
+    type: Number,
+    required: [true, 'Product price is required'],
+    min: [0, 'Price cannot be negative']
+  },
+  category: {
+    type: String,
+    required: [true, 'Product category is required'],
+    enum: ['Electronics', 'Clothing', 'Books', 'Home & Garden', 'Sports', 'Other']
+  },
+  inStock: {
+    type: Boolean,
+    default: true
+  },
+  stockQuantity: {
+    type: Number,
+    required: true,
+    min: [0, 'Stock quantity cannot be negative'],
+    default: 0
+  },
+  tags: [{
+    type: String,
+    trim: true
+  }],
+  images: [{
+    type: String,
+    validate: {
+      validator: function(v) {
+        return /^https?:\/\/.+\..+/.test(v);
+      },
+      message: 'Please provide a valid URL for images'
+    }
+  }],
+  rating: {
+    type: Number,
+    min: [0, 'Rating cannot be less than 0'],
+    max: [5, 'Rating cannot be more than 5'],
+    default: 0
+  },
+  brand: {
+    type: String,
+    trim: true
+  }
+}, {
+  timestamps: true
+});
+
+// Index for better query performance
+productSchema.index({ name: 'text', description: 'text' });
+productSchema.index({ category: 1, price: 1 });
+productSchema.index({ createdAt: -1 });
+
+module.exports = mongoose.model('Product', productSchema);
+const mongoose = require('mongoose');
+
+const connectDB = async () => {
+  try {
+    const conn = await mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/productdb', {
+      useNewUrlParser: true,
+      useUnifiedTopology: true,
+    });
+    console.log(`MongoDB Connected: ${conn.connection.host}`);
+  } catch (error) {
+    console.error('Database connection error:', error);
+    process.exit(1);
+  }
+};
+
+module.exports = connectDB;
+const Product = require('../models/Product');
+
+// @desc    Create a new product
+// @route   POST /api/products
+// @access  Public
+const createProduct = async (req, res) => {
+  try {
+    const product = new Product(req.body);
+    const savedProduct = await product.save();
+    
+    res.status(201).json({
+      success: true,
+      data: savedProduct,
+      message: 'Product created successfully'
+    });
+  } catch (error) {
+    if (error.name === 'ValidationError') {
+      const errors = Object.values(error.errors).map(err => err.message);
+      return res.status(400).json({
+        success: false,
+        message: 'Validation error',
+        errors: errors
+      });
+    }
+    
+    res.status(500).json({
+      success: false,
+      message: 'Error creating product',
+      error: error.message
+    });
+  }
+};
+
+// @desc    Get all products with filtering, sorting and pagination
+// @route   GET /api/products
+// @access  Public
+const getProducts = async (req, res) => {
+  try {
+    const {
+      page = 1,
+      limit = 10,
+      sort = '-createdAt',
+      category,
+      inStock,
+      minPrice,
+      maxPrice,
+      search
+    } = req.query;
+
+    // Build query object
+    let query = {};
+    
+    // Filter by category
+    if (category) {
+      query.category = category;
+    }
+    
+    // Filter by stock status
+    if (inStock !== undefined) {
+      query.inStock = inStock === 'true';
+    }
+    
+    // Filter by price range
+    if (minPrice || maxPrice) {
+      query.price = {};
+      if (minPrice) query.price.$gte = Number(minPrice);
+      if (maxPrice) query.price.$lte = Number(maxPrice);
+    }
+    
+    // Search in name and description
+    if (search) {
+      query.$or = [
+        { name: { $regex: search, $options: 'i' } },
+        { description: { $regex: search, $options: 'i' } }
+      ];
+    }
+
+    // Execute query with pagination
+    const products = await Product.find(query)
+      .sort(sort)
+      .limit(limit * 1)
+      .skip((page - 1) * limit)
+      .exec();
+
+    // Get total count for pagination
+    const total = await Product.countDocuments(query);
+
+    res.status(200).json({
+      success: true,
+      data: products,
+      pagination: {
+        currentPage: Number(page),
+        totalPages: Math.ceil(total / limit),
+        totalProducts: total,
+        hasNext: page < Math.ceil(total / limit),
+        hasPrev: page > 1
+      }
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching products',
+      error: error.message
+    });
+  }
+};
+
+// @desc    Get single product by ID
+// @route   GET /api/products/:id
+// @access  Public
+const getProductById = async (req, res) => {
+  try {
+    const product = await Product.findById(req.params.id);
+    
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found'
+      });
+    }
+    
+    res.status(200).json({
+      success: true,
+      data: product
+    });
+  } catch (error) {
+    if (error.name === 'CastError') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid product ID'
+      });
+    }
+    
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching product',
+      error: error.message
+    });
+  }
+};
+
+// @desc    Update a product
+// @route   PUT /api/products/:id
+// @access  Public
+const updateProduct = async (req, res) => {
+  try {
+    // Prevent updating protected fields
+    const protectedFields = ['_id', 'createdAt', 'updatedAt'];
+    protectedFields.forEach(field => delete req.body[field]);
+
+    const product = await Product.findByIdAndUpdate(
+      req.params.id,
+      req.body,
+      { 
+        new: true, // Return updated document
+        runValidators: true // Run model validators
+      }
+    );
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: product,
+      message: 'Product updated successfully'
+    });
+  } catch (error) {
+    if (error.name === 'ValidationError') {
+      const errors = Object.values(error.errors).map(err => err.message);
+      return res.status(400).json({
+        success: false,
+        message: 'Validation error',
+        errors: errors
+      });
+    }
+    
+    if (error.name === 'CastError') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid product ID'
+      });
+    }
+    
+    res.status(500).json({
+      success: false,
+      message: 'Error updating product',
+      error: error.message
+    });
+  }
+};
+
+// @desc    Delete a product
+// @route   DELETE /api/products/:id
+// @access  Public
+const deleteProduct = async (req, res) => {
+  try {
+    const product = await Product.findByIdAndDelete(req.params.id);
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: 'Product not found'
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Product deleted successfully'
+    });
+  } catch (error) {
+    if (error.name === 'CastError') {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid product ID'
+      });
+    }
+    
+    res.status(500).json({
+      success: false,
+      message: 'Error deleting product',
+      error: error.message
+    });
+  }
+};
+
+// @desc    Bulk create products
+// @route   POST /api/products/bulk
+// @access  Public
+const bulkCreateProducts = async (req, res) => {
+  try {
+    const products = await Product.insertMany(req.body.products);
+    
+    res.status(201).json({
+      success: true,
+      data: products,
+      message: `${products.length} products created successfully`
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Error creating products',
+      error: error.message
+    });
+  }
+};
+
+// @desc    Get product statistics
+// @route   GET /api/products/stats
+// @access  Public
+const getProductStats = async (req, res) => {
+  try {
+    const stats = await Product.aggregate([
+      {
+        $group: {
+          _id: '$category',
+          totalProducts: { $sum: 1 },
+          averagePrice: { $avg: '$price' },
+          maxPrice: { $max: '$price' },
+          minPrice: { $min: '$price' },
+          totalStock: { $sum: '$stockQuantity' }
+        }
+      },
+      {
+        $sort: { totalProducts: -1 }
+      }
+    ]);
+
+    const overallStats = await Product.aggregate([
+      {
+        $group: {
+          _id: null,
+          totalProducts: { $sum: 1 },
+          totalValue: { $sum: { $multiply: ['$price', '$stockQuantity'] } },
+          outOfStock: {
+            $sum: {
+              $cond: [{ $eq: ['$inStock', false] }, 1, 0]
+            }
+          }
+        }
+      }
+    ]);
+
+    res.status(200).json({
+      success: true,
+      data: {
+        byCategory: stats,
+        overall: overallStats[0] || {}
+      }
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: 'Error fetching product statistics',
+      error: error.message
+    });
+  }
+};
+
+module.exports = {
+  createProduct,
+  getProducts,
+  getProductById,
+  updateProduct,
+  deleteProduct,
+  bulkCreateProducts,
+  getProductStats
+};
+const express = require('express');
+const router = express.Router();
+const {
+  createProduct,
+  getProducts,
+  getProductById,
+  updateProduct,
+  deleteProduct,
+  bulkCreateProducts,
+  getProductStats
+} = require('../controllers/productController');
+
+// Product routes
+router.post('/', createProduct);
+router.get('/', getProducts);
+router.get('/stats', getProductStats);
+router.get('/:id', getProductById);
+router.put('/:id', updateProduct);
+router.delete('/:id', deleteProduct);
+router.post('/bulk', bulkCreateProducts);
+
+module.exports = router;
+const express = require('express');
+const connectDB = require('./config/database');
+const productRoutes = require('./routes/productRoutes');
+
+const app = express();
+
+// Connect to database
+connectDB();
+
+// Middleware
+app.use(express.json());
+
+// Routes
+app.use('/api/products', productRoutes);
+
+// Error handling middleware
+app.use((err, req, res, next) => {
+  console.error(err.stack);
+  res.status(500).json({
+    success: false,
+    message: 'Something went wrong!',
+    error: process.env.NODE_ENV === 'production' ? {} : err.message
+  });
+});
+
+// 404 handler
+app.use('*', (req, res) => {
+  res.status(404).json({
+    success: false,
+    message: 'Route not found'
+  });
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
+// POST /api/products
+{
+  "name": "Wireless Headphones",
+  "description": "High-quality wireless headphones with noise cancellation",
+  "price": 199.99,
+  "category": "Electronics",
+  "stockQuantity": 50,
+  "tags": ["wireless", "audio", "bluetooth"],
+  "brand": "AudioTech"
+}
+# GET /api/products?category=Electronics&minPrice=100&maxPrice=300&page=1&limit=5&sort=-price
+// PUT /api/products/:id
+{
+  "price": 179.99,
+  "stockQuantity": 45
+}
